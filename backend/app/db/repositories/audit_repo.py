@@ -51,9 +51,9 @@ class AuditRepository(BaseRepository[AuditLog]):
         payload_bytes = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
         payload_hash = hashlib.sha256(payload_bytes).hexdigest()
 
-        # Temporary timestamp for computing the hash consistently
+        # Normalize to naive UTC ISO string for cross-DB (SQLite/Postgres) hash determinism
         from backend.app.domain.models import utc_now
-        now = utc_now()
+        now = utc_now().replace(tzinfo=None)
         timestamp_iso = now.isoformat()
 
         current_hash = self.compute_hash(
@@ -100,7 +100,7 @@ class AuditRepository(BaseRepository[AuditLog]):
             computed = self.compute_hash(
                 prev_hash=rec.prev_hash,
                 sequence_number=rec.sequence_number,
-                timestamp_iso=rec.created_at.isoformat(),
+                timestamp_iso=rec.created_at.replace(tzinfo=None).isoformat(),
                 actor_id=rec.actor_id,
                 action=rec.action,
                 resource_type=rec.resource_type,

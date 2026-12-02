@@ -59,7 +59,7 @@ class RoleOut(RoleBase, OrmBase):
 
 
 class UserCreate(BaseModel):
-    email: EmailStr
+    email: str = Field(..., min_length=3, max_length=255)
     password: str = Field(..., min_length=8)
     full_name: str = Field(default="")
     is_superuser: bool = False
@@ -67,7 +67,7 @@ class UserCreate(BaseModel):
 
 
 class UserUpdate(BaseModel):
-    email: Optional[EmailStr] = None
+    email: Optional[str] = Field(default=None, min_length=3, max_length=255)
     password: Optional[str] = Field(default=None, min_length=8)
     full_name: Optional[str] = None
     is_active: Optional[bool] = None
@@ -88,7 +88,7 @@ class UserOut(OrmBase):
 
 
 class UserLogin(BaseModel):
-    email: EmailStr
+    email: str = Field(..., min_length=3, max_length=255)
     password: str
     totp_code: Optional[str] = None
 
