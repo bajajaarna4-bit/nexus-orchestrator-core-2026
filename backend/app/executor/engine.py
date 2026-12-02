@@ -159,7 +159,8 @@ class ParallelExecutionEngine:
             if tn.status == TaskStatus.COMPLETED.value:
                 node_outputs[tn.node_id] = tn.outputs
 
-        checkpoint_seq = len(run.checkpoints)
+        latest_cp = await uow.checkpoints.get_latest_for_run(run_id)
+        checkpoint_seq = latest_cp.sequence_number if latest_cp else 0
         idempotency_cache: Dict[str, Dict[str, Any]] = {
             tn.idempotency_key: tn.outputs
             for tn in run.task_nodes
@@ -248,7 +249,8 @@ class ParallelExecutionEngine:
                 await uow.commit()
                 break
 
-            # Execute ready nodes concurrently
+            # Execute ready nodes concurrently (tool execution is parallel; DB writes serialized via db_lock)
+            db_lock = asyncio.Lock()
             tasks = [
                 self._execute_single_node(
                     uow=uow,
@@ -257,6 +259,7 @@ class ParallelExecutionEngine:
                     node_outputs=node_outputs,
                     idempotency_cache=idempotency_cache,
                     strategy=strategy,
+                    db_lock=db_lock,
                     auto_approve_for_test=auto_approve_for_test,
                 )
                 for node in ready
@@ -294,87 +297,93 @@ class ParallelExecutionEngine:
         node_outputs: Dict[str, Dict[str, Any]],
         idempotency_cache: Dict[str, Dict[str, Any]],
         strategy: RoutingStrategyType,
+        db_lock: asyncio.Lock,
         auto_approve_for_test: bool = False,
         max_retries: int = 3,
     ) -> None:
         # 1. Idempotency check
         if node.idempotency_key and node.idempotency_key in idempotency_cache:
-            node.outputs = idempotency_cache[node.idempotency_key]
-            node.status = TaskStatus.COMPLETED.value
-            await uow.task_nodes.update(node)
+            async with db_lock:
+                node.outputs = idempotency_cache[node.idempotency_key]
+                node.status = TaskStatus.COMPLETED.value
+                await uow.task_nodes.update(node)
             await self._emit("task.completed", run.id, node.node_id, {"idempotent_hit": True})
             return
 
         # 2. Approval gate for HIGH / CRITICAL risk
         if node.risk_level in (RiskLevel.HIGH.value, RiskLevel.CRITICAL.value) and not auto_approve_for_test:
-            existing_approvals = await uow.approvals.list_for_run(run.id)
-            node_approvals = [a for a in existing_approvals if a.task_node_id == node.id]
-            approved = any(a.status == ApprovalStatus.APPROVED.value for a in node_approvals)
-            rejected = any(a.status == ApprovalStatus.REJECTED.value for a in node_approvals)
+            async with db_lock:
+                existing_approvals = await uow.approvals.list_for_run(run.id)
+                node_approvals = [a for a in existing_approvals if a.task_node_id == node.id]
+                approved = any(a.status == ApprovalStatus.APPROVED.value for a in node_approvals)
+                rejected = any(a.status == ApprovalStatus.REJECTED.value for a in node_approvals)
 
-            if rejected:
-                node.status = TaskStatus.FAILED.value
-                node.error = "Human approval rejected"
-                await uow.task_nodes.update(node)
-                await self._emit("task.failed", run.id, node.node_id, {"error": node.error})
-                return
+                if rejected:
+                    node.status = TaskStatus.FAILED.value
+                    node.error = "Human approval rejected"
+                    await uow.task_nodes.update(node)
+                    await self._emit("task.failed", run.id, node.node_id, {"error": node.error})
+                    return
 
-            if not approved:
-                if not node_approvals:
-                    approval = Approval(
-                        run_id=run.id,
-                        task_node_id=node.id,
-                        requester_id=run.user_id or "system",
-                        status=ApprovalStatus.PENDING.value,
-                        reason=f"Execution of {node.risk_level.upper()} risk capability '{node.capability}' requires human sign-off.",
-                        risk_level=node.risk_level,
-                        expires_at=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=24),
-                    )
-                    await uow.approvals.create(approval)
-                    await self._emit(
-                        "approval.requested",
-                        run.id,
-                        node.node_id,
-                        {"approval_id": approval.id, "risk_level": node.risk_level},
-                    )
-                node.status = TaskStatus.WAITING_APPROVAL.value
-                await uow.task_nodes.update(node)
-                return
+                if not approved:
+                    if not node_approvals:
+                        approval = Approval(
+                            run_id=run.id,
+                            task_node_id=node.id,
+                            requester_id=run.user_id or "system",
+                            status=ApprovalStatus.PENDING.value,
+                            reason=f"Execution of {node.risk_level.upper()} risk capability '{node.capability}' requires human sign-off.",
+                            risk_level=node.risk_level,
+                            expires_at=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=24),
+                        )
+                        await uow.approvals.create(approval)
+                        await self._emit(
+                            "approval.requested",
+                            run.id,
+                            node.node_id,
+                            {"approval_id": approval.id, "risk_level": node.risk_level},
+                        )
+                    node.status = TaskStatus.WAITING_APPROVAL.value
+                    await uow.task_nodes.update(node)
+                    return
 
         # 3. Resolve inputs via ArtifactStore
         resolved_inputs = self.artifacts.resolve_inputs(node.inputs, node_outputs)
 
         # 4. Route capability to best tool + fallback chain
-        node.status = TaskStatus.RUNNING.value
-        await uow.task_nodes.update(node)
+        async with db_lock:
+            node.status = TaskStatus.RUNNING.value
+            await uow.task_nodes.update(node)
+            available_scopes = set(run.scope_ceiling) if run.scope_ceiling else None
+            route_res = await self.router.route(
+                uow=uow,
+                requested_capability=node.capability,
+                inputs=resolved_inputs,
+                strategy=strategy,
+                available_scopes=available_scopes,
+                run_id=run.id,
+                task_node_id=node.id,
+            )
         await self._emit("task.started", run.id, node.node_id, {"capability": node.capability})
-
-        available_scopes = set(run.scope_ceiling) if run.scope_ceiling else None
-        route_res = await self.router.route(
-            uow=uow,
-            requested_capability=node.capability,
-            inputs=resolved_inputs,
-            strategy=strategy,
-            available_scopes=available_scopes,
-            run_id=run.id,
-            task_node_id=node.id,
-        )
 
         candidates = [route_res.selected] + route_res.fallback_chain
         last_error: Optional[str] = None
 
         for cand in candidates:
-            tv = await uow.tool_versions.get_by_tool_and_version(cand.tool_id, cand.version)
-            if not tv:
-                continue
-            manifest = ToolManifest(**tv.manifest)
-            node.tool_version_id = tv.id
+            async with db_lock:
+                tv = await uow.tool_versions.get_by_tool_and_version(cand.tool_id, cand.version)
+                if not tv:
+                    continue
+                manifest = ToolManifest(**tv.manifest)
+                node.tool_version_id = tv.id
+                tv_id = tv.id
 
             # Retry loop with exponential backoff + jitter
             for attempt in range(1, max_retries + 1):
                 if self._cancel_flags.get(run.id):
-                    node.status = TaskStatus.CANCELLED.value
-                    await uow.task_nodes.update(node)
+                    async with db_lock:
+                        node.status = TaskStatus.CANCELLED.value
+                        await uow.task_nodes.update(node)
                     return
 
                 start_t = time.perf_counter()
@@ -403,24 +412,26 @@ class ParallelExecutionEngine:
                     sanitized = OutputSanitizer.sanitize_tool_output(raw_output)
                     stored_output = self.artifacts.put(run.id, node.node_id, sanitized.sanitized_data)
 
-                    attempt_rec = TaskAttempt(
-                        task_node_id=node.id,
-                        attempt_number=attempt,
-                        tool_version_id=tv.id,
-                        status=TaskStatus.COMPLETED.value,
-                        duration_ms=round(duration_ms, 2),
-                        completed_at=datetime.datetime.now(datetime.timezone.utc),
-                        raw_input=OutputSanitizer.redact_sensitive_data(resolved_inputs),
-                        raw_output=stored_output,
-                    )
-                    uow.session.add(attempt_rec)
-                    await self.router.record_outcome(uow, manifest.id, manifest.version, True, duration_ms)
+                    async with db_lock:
+                        attempt_rec = TaskAttempt(
+                            task_node_id=node.id,
+                            attempt_number=attempt,
+                            tool_version_id=tv_id,
+                            status=TaskStatus.COMPLETED.value,
+                            duration_ms=round(duration_ms, 2),
+                            completed_at=datetime.datetime.now(datetime.timezone.utc),
+                            raw_input=OutputSanitizer.redact_sensitive_data(resolved_inputs),
+                            raw_output=stored_output,
+                        )
+                        uow.session.add(attempt_rec)
+                        await self.router.record_outcome(uow, manifest.id, manifest.version, True, duration_ms)
 
-                    node.outputs = stored_output
-                    node.status = TaskStatus.COMPLETED.value
-                    if node.idempotency_key:
-                        idempotency_cache[node.idempotency_key] = stored_output
-                    await uow.task_nodes.update(node)
+                        node.outputs = stored_output
+                        node.status = TaskStatus.COMPLETED.value
+                        if node.idempotency_key:
+                            idempotency_cache[node.idempotency_key] = stored_output
+                        await uow.task_nodes.update(node)
+
                     await self._emit(
                         "task.completed",
                         run.id,
@@ -436,27 +447,29 @@ class ParallelExecutionEngine:
                 except Exception as exc:
                     duration_ms = (time.perf_counter() - start_t) * 1000.0
                     last_error = str(exc)
-                    attempt_rec = TaskAttempt(
-                        task_node_id=node.id,
-                        attempt_number=attempt,
-                        tool_version_id=tv.id,
-                        status=TaskStatus.FAILED.value,
-                        duration_ms=round(duration_ms, 2),
-                        completed_at=datetime.datetime.now(datetime.timezone.utc),
-                        error=last_error,
-                        raw_input=OutputSanitizer.redact_sensitive_data(resolved_inputs),
-                    )
-                    uow.session.add(attempt_rec)
-                    await self.router.record_outcome(uow, manifest.id, manifest.version, False, duration_ms)
+                    async with db_lock:
+                        attempt_rec = TaskAttempt(
+                            task_node_id=node.id,
+                            attempt_number=attempt,
+                            tool_version_id=tv_id,
+                            status=TaskStatus.FAILED.value,
+                            duration_ms=round(duration_ms, 2),
+                            completed_at=datetime.datetime.now(datetime.timezone.utc),
+                            error=last_error,
+                            raw_input=OutputSanitizer.redact_sensitive_data(resolved_inputs),
+                        )
+                        uow.session.add(attempt_rec)
+                        await self.router.record_outcome(uow, manifest.id, manifest.version, False, duration_ms)
 
                     if attempt < max_retries:
                         backoff = min(2.0, (0.05 * (2 ** (attempt - 1))) + random.uniform(0, 0.05))
                         await asyncio.sleep(backoff)
 
         # All candidates and retries exhausted -> Dead-Letter Queue & Quarantine
-        node.status = TaskStatus.FAILED.value
-        node.error = last_error or "All tool candidates exhausted"
-        await uow.task_nodes.update(node)
+        async with db_lock:
+            node.status = TaskStatus.FAILED.value
+            node.error = last_error or "All tool candidates exhausted"
+            await uow.task_nodes.update(node)
 
         self.dead_letter_queue.append({
             "run_id": run.id,
