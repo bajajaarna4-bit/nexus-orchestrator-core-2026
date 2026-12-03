@@ -54,15 +54,36 @@ async def run_agent_chat(message: str, max_iterations: int = 5) -> Dict[str, Any
         approval_queue=get_approval_queue(),
     )
 
-    # Use configured LLM provider; if mock, provide a contextual intelligent response
+    # Grounded offline RAG synthesis over Semantic Memory, Lessons, and Learned Skills
+    sem_hits = await memory.semantic.search(query=message, limit=3)
+    lesson_hits = await reflection.lessons_store.retrieve_top_lessons(query=message, limit=2)
+    skill_hits = await skills_lib.retrieve(query=message, k=2)
+
+    answer_parts: List[str] = []
+    if sem_hits:
+        top_mem = sem_hits[0].record
+        answer_parts.append(f"Retrieved Knowledge ({top_mem.source}):\n{top_mem.content}")
+    if lesson_hits:
+        answer_parts.append(f"Relevant Past Lesson [{lesson_hits[0].task_type}]: {lesson_hits[0].concrete_lesson}")
+    if skill_hits:
+        sk = skill_hits[0]
+        answer_parts.append(
+            f"Matching Learned Skill: `{sk['name']}` v{sk['active_version']} "
+            f"(success rate: {round(sk['success_rate'] * 100)}%) — {sk['description']}"
+        )
+    if not answer_parts:
+        answer_parts.append(
+            f"Processed goal: '{message}'. Consulted {len(memory.semantic._local_records)} semantic memories "
+            f"and {len(skills_lib.list_skills())} learned skills."
+        )
+
+    synthesized_answer = "\n\n".join(answer_parts)
+
     provider = MockLLMProvider(
         scripted_responses=[
             LLMResponse(
-                thought=f"Analyzing user goal: {message}",
-                content=(
-                    f"Processed goal: '{message}'. Retrieved {len(memory.semantic._local_records)} semantic memories, "
-                    f"{len(skills_lib.list_skills())} learned skills, and logged execution trace to episodic memory."
-                ),
+                thought=f"Retrieved {len(sem_hits)} semantic memories, {len(lesson_hits)} lessons, and {len(skill_hits)} skills for '{message}'.",
+                content=synthesized_answer,
                 tool_calls=[],
             )
         ]

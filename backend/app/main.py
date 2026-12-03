@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import uuid
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
@@ -11,11 +12,24 @@ from backend.app.core.config import settings
 from backend.app.db.seed import seed_database
 from backend.app.db.session import init_db
 
+_init_lock = asyncio.Lock()
+_initialized = False
+
+
+async def ensure_initialized() -> None:
+    global _initialized
+    if _initialized:
+        return
+    async with _init_lock:
+        if not _initialized:
+            await init_db()
+            await seed_database()
+            _initialized = True
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    await init_db()
-    await seed_database()
+    await ensure_initialized()
     yield
 
 
@@ -39,6 +53,7 @@ app.add_middleware(
 
 @app.middleware("http")
 async def security_headers_and_correlation(request: Request, call_next) -> Response:  # type: ignore[no-untyped-def]
+    await ensure_initialized()
     correlation_id = request.headers.get("X-Correlation-ID", str(uuid.uuid4()))
     response: Response = await call_next(request)
     response.headers["X-Correlation-ID"] = correlation_id

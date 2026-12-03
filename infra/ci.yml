@@ -1,0 +1,41 @@
+name: NEXUS Orchestrator CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          pip install -U pip
+          pip install fastapi uvicorn sqlalchemy aiosqlite alembic pydantic pydantic-settings PyJWT cryptography jsonschema httpx opentelemetry-api pytest pytest-asyncio hypothesis ruff mypy bandit pip-audit
+      - name: Lint with ruff
+        run: ruff check backend/app/
+      - name: Typecheck with mypy
+        run: mypy backend/app/ --ignore-missing-imports
+      - name: Security scan with bandit
+        run: bandit -r backend/app/ -ll
+      - name: Run pytest suite
+        run: python -m pytest backend/app/tests/ -v
+
+  frontend-ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install & Build Frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build

@@ -14,32 +14,49 @@
 
 ```mermaid
 flowchart TD
-    User([User Objective / Goal]) --> API[FastAPI Gateway / API]
-    API --> Core[Agent Core: Planning & Decomposition]
+    User([Operator / User]) -->|REST & WS /ws| API[FastAPI Gateway]
+    API --> Core["Agent Core (Plan -> Retrieve -> Act -> Observe -> Reflect)"]
+    API <-->|Live Telemetry & Approvals| Dashboard[Next.js Mission Control Dashboard]
 
-    subgraph Self_Learning_Loop ["Continuous Learning & Verification Loop"]
-        Core --> Planner[Task Step Planner]
-        Planner --> Dispatcher{Action Type}
-
-        Dispatcher -->|Tool/Skill Call| Registry[Skills Registry]
-        Dispatcher -->|Code Execution| Sandbox[Isolated Sandbox Runner]
-
-        Sandbox --> RawOutput[Execution Output & Exit Code]
-        Registry --> RawOutput
-
-        RawOutput --> Evaluator[Evaluation Engine & Critic]
-        Evaluator -->|Score & Self-Critique| Reflection[Reflection & Synthesis]
-
-        Reflection -->|Update Strategies| EpisodicMem[(Episodic Memory)]
-        Reflection -->|Synthesize New Skill| SkillsLib[(Skills Library)]
+    subgraph Safety ["Safety Layer"]
+        Perms[Permission Policy: safe / needs-approval / blocked]
+        Queue[Human Approval Queue]
+        Trust[Source Trust Guard]
+        Audit[(SQLite Audit Log)]
     end
 
-    EpisodicMem -.-> Core
-    SkillsLib -.-> Core
-    Ingestion[Knowledge Ingestion: Docs & Code] --> VectorStore[(Semantic Vector Store)]
-    VectorStore -.-> Core
+    Core --> Perms
+    Perms -->|needs-approval| Queue
+    Queue <-->|Approve / Reject| Dashboard
+    Perms -->|safe / approved| Tools[Tool Registry & Sandbox Runner]
+    Tools -->|No Network + Resource Limits| Sandbox[Isolated Python Sandbox]
 
-    API --> Dashboard[Next.js Mission Control Dashboard]
+    subgraph Memory ["Three-Tier Memory & Lessons"]
+        STM[(Short-Term Context)]
+        SEM[(Qdrant Semantic Vectors)]
+        EPI[(SQLite Episodic History)]
+        LES[(Lessons Vector Collection)]
+    end
+
+    Trust --> SEM
+    Core <--> STM
+    Core <--> SEM
+    Core <--> EPI
+    Core <--> LES
+
+    subgraph Learning ["Autonomous Self-Improvement"]
+        Skills[Skill Library: Extract -> Sandbox Test -> Version & Rollback]
+        Ingest[Ingestion Pipeline & Learn Mode]
+        Curriculum[Curriculum Engine: Gap Analysis & Idle Practice]
+        Bench[Weekly Benchmark Suite]
+    end
+
+    Tools --> Skills
+    Skills --> SEM
+    Ingest --> Trust
+    EPI --> Curriculum
+    Curriculum --> Core
+    Bench --> EPI
 ```
 
 ### Core Architecture Pillars
@@ -165,15 +182,23 @@ SelfLearner/
 │   │   │   ├── reflection.py    # ReflectionModule, LessonsVectorStore, TaskImprovementTracker
 │   │   │   ├── curriculum.py    # CurriculumEngine, KnowledgeGap, PracticeTask
 │   │   │   └── benchmarks.py    # BenchmarkSuite, BenchmarkRun, BenchmarkTrendReport
-│   │   └── api/                 # REST Gateway
+│   │   ├── safety/              # Permissions, source trust guard, audit log & approval queue
+│   │   │   ├── __init__.py
+│   │   │   ├── permissions.py   # Tool classification (safe / needs-approval / blocked)
+│   │   │   ├── trust.py         # Source trust scoring & memory overwrite protection
+│   │   │   ├── audit.py         # SQLite-backed full audit trail
+│   │   │   └── approval_queue.py# Async human-in-the-loop approval queue
+│   │   └── api/                 # REST & WebSocket Gateway
 │   │       ├── __init__.py
 │   │       ├── router.py        # Central API router aggregator
 │   │       └── routes/
 │   │           ├── __init__.py
 │   │           ├── health.py    # System health check endpoint (/health)
-│   │           ├── agent.py     # Agent status scaffolding endpoint
+│   │           ├── agent.py     # Agent status, live chat & brain snapshot (/agent/*)
 │   │           ├── ingest.py    # Ingestion & Learn Mode endpoints (/ingest, /ingest/learn)
-│   │           └── metrics.py   # Unified metrics, curriculum & benchmark endpoints (/metrics)
+│   │           ├── metrics.py   # Unified metrics, curriculum & benchmark endpoints (/metrics)
+│   │           ├── safety.py    # Approval queue, permissions & audit endpoints (/safety/*)
+│   │           └── ws.py        # WebSocket live stream (/ws)
 │   └── tests/
 │       ├── __init__.py
 │       ├── test_health.py       # Backend verification tests
@@ -182,7 +207,10 @@ SelfLearner/
 │       ├── test_reflection.py   # Reflection & improvement tracking test suite
 │       ├── test_ingestion.py    # Ingestion fetchers, pipeline, queue & learn mode tests
 │       ├── test_skills.py       # Skill Library, sandbox testing & rollback tests
-│       └── test_curriculum_and_benchmarks.py # Curriculum Engine, benchmarks & metrics API tests
+│       ├── test_curriculum_and_benchmarks.py # Curriculum Engine, benchmarks & metrics API tests
+│       ├── test_safety.py       # Safety permissions, sandbox isolation, trust & audit tests
+│       └── test_e2e.py          # End-to-end integration tests
+├── demo.py                      # Runnable end-to-end demonstration script
 ├── frontend/                    # Next.js + Tailwind CSS Dashboard
 │   ├── Dockerfile               # Multi-stage production container
 │   ├── package.json             # Next.js 14, React 18, Tailwind, Lucide
@@ -192,15 +220,22 @@ SelfLearner/
 │   ├── tsconfig.json            # TypeScript configuration
 │   └── src/
 │       ├── app/
-│       │   ├── globals.css      # Design system styles
+│       │   ├── globals.css      # Dark futuristic theme & animations
 │       │   ├── layout.tsx       # Root layout
-│       │   └── page.tsx         # Mission Control dashboard page
+│       │   └── page.tsx         # Tabbed Mission Control dashboard
 │       ├── components/
+│       │   ├── AgentChatPanel.tsx
 │       │   ├── ArchitectureOverview.tsx
+│       │   ├── BrainView.tsx
 │       │   ├── Header.tsx
-│       │   └── SystemHealth.tsx
+│       │   ├── IngestionPanel.tsx
+│       │   ├── LearningProgressChart.tsx
+│       │   ├── SafetyApprovalQueue.tsx
+│       │   ├── SystemHealth.tsx
+│       │   └── TaskTimeline.tsx
 │       └── lib/
-│           └── api.ts           # Typed API client fetching health data
+│           ├── api.ts           # Typed REST API client
+│           └── useLiveDashboard.ts # WebSocket live stream hook
 ├── sandbox/                     # Isolated code execution sandbox
 │   ├── Dockerfile               # Unprivileged user container (Python 3.11)
 │   ├── requirements.txt         # Sandbox execution dependencies
@@ -423,8 +458,43 @@ Response:
 
 ---
 
-## 📋 Next Milestones
+---
 
-1. **Dynamic Skill Induction**: Automatically extract verified code snippets into modular reusable skills in `backend/app/skills/registry.py`.
-2. **Dockerized Sandbox Execution**: Connect backend dispatcher to the unprivileged container sandbox via Docker API or socket.
-3. **Frontend Ingestion UI**: Add document upload and real-time Learn Mode topic explorer in Next.js Mission Control dashboard.
+## 🎬 Demo Script & End-to-End Verification
+
+### 1. Run the Interactive Demo Script
+
+```bash
+cd SelfLearner
+python demo.py
+```
+
+This script exercises the full self-learning pipeline in-memory:
+1. Ingests an architecture specification into Semantic Memory.
+2. Queries the agent and verifies semantic retrieval.
+3. Solves a coding task in the isolated sandbox and extracts a tested, reusable skill.
+4. Runs Curriculum Engine gap analysis and executes the Benchmark Suite.
+5. Prints the Safety Audit Log summary.
+
+### 2. Run the Full Test Suite (Unit + End-to-End)
+
+```bash
+python -m unittest discover -s SelfLearner/backend/tests -p "test_*.py" -v
+```
+
+### 3. Live API Walkthrough (`curl`)
+
+```bash
+# Ingest a document
+curl -X POST http://localhost:8000/ingest \
+  -H "Content-Type: application/json" \
+  -d '{"source": "Project Hyperion uses 42ms heartbeats.", "source_type": "text", "trust_score": 0.95, "sync": true}'
+
+# Chat with the agent
+curl -X POST http://localhost:8000/agent/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message": "What heartbeat does Project Hyperion use?"}'
+
+# Inspect unified metrics & benchmark trends
+curl -s http://localhost:8000/metrics | jq .
+```

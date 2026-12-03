@@ -4,10 +4,20 @@ import collections
 import datetime
 import time
 from typing import Any, Callable, Dict, List, Optional
-import numpy as np
 
 from backend.app.domain.enums import CircuitBreakerState
 from backend.app.domain.schemas import ToolHealthReport
+
+
+def _percentile(sorted_vals: List[float], pct: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    k = (len(sorted_vals) - 1) * (pct / 100.0)
+    f = int(k)
+    c = min(f + 1, len(sorted_vals) - 1)
+    if f == c:
+        return float(sorted_vals[f])
+    return float(sorted_vals[f] + (sorted_vals[c] - sorted_vals[f]) * (k - f))
 
 
 class CircuitBreaker:
@@ -107,8 +117,8 @@ class ToolHealthTracker:
         # Update rolling percentiles
         if len(self.recent_latencies) >= 5:
             sorted_latencies = sorted(self.recent_latencies)
-            p50 = float(np.percentile(sorted_latencies, 50))
-            p95 = float(np.percentile(sorted_latencies, 95))
+            p50 = _percentile(sorted_latencies, 50.0)
+            p95 = _percentile(sorted_latencies, 95.0)
             self.latency_p50_ema = (self.alpha * p50) + ((1.0 - self.alpha) * self.latency_p50_ema)
             self.latency_p95_ema = (self.alpha * p95) + ((1.0 - self.alpha) * self.latency_p95_ema)
         else:

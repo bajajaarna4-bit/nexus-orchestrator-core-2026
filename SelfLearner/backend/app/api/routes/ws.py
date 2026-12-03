@@ -184,70 +184,24 @@ async def dashboard_websocket(websocket: WebSocket) -> None:
 
 
 async def _handle_ws_chat(websocket: WebSocket, user_prompt: str) -> None:
-    """Run AgentLoop for a WebSocket chat prompt and stream updates."""
-    from app.agent.core import SelfLearnerAgent
-    from app.agent.providers import MockLLMProvider, LLMResponse
-    from app.agent.tools import ToolRegistry
-    from app.safety.permissions import PermissionPolicy
+    """Run AgentLoop for a WebSocket chat prompt using RAG-grounded reasoning and stream updates."""
+    from app.api.routes.agent import run_agent_chat
 
     await ws_manager.send_event(websocket, "agent_status", {"status": "thinking", "goal": user_prompt})
-
-    memory = get_memory_manager()
-    reflection = get_reflection_module()
-    skills_lib = get_skill_library()
-    audit_log = get_audit_log()
-    approval_queue = get_approval_queue()
-    perm_policy = get_permission_policy()
-
-    tools = ToolRegistry(
-        permission_policy=perm_policy,
-        audit_log=audit_log,
-        approval_queue=approval_queue,
-    )
-
-    # Use configured LLM provider (fallback to MockLLMProvider if no API key configured)
-    try:
-        from app.core.config import get_settings
-        settings = get_settings()
-        provider = MockLLMProvider(
-            scripted_responses=[
-                LLMResponse(
-                    thought=f"Analyzed goal '{user_prompt}' against retrieved memories, lessons, and learned skills.",
-                    content=(
-                        f"Processed objective: '{user_prompt}'. "
-                        f"Checked {len(memory.semantic._local_records)} semantic memories and "
-                        f"{len(skills_lib.list_skills())} learned skills."
-                    ),
-                    tool_calls=[],
-                )
-            ]
-        )
-    except Exception:
-        provider = MockLLMProvider()
-
-    agent = SelfLearnerAgent(
-        provider=provider,
-        memory=memory,
-        tools=tools,
-        reflection_module=reflection,
-        skill_library=skills_lib,
-        max_iterations=5,
-    )
-
-    state = await agent.run(goal=user_prompt)
+    res = await run_agent_chat(user_prompt, max_iterations=5)
 
     await ws_manager.send_event(
         websocket,
         "chat_reply",
         {
-            "session_id": state.session_id,
-            "goal": state.goal,
-            "status": state.status,
-            "final_answer": state.final_answer,
-            "total_iterations": state.total_iterations,
-            "duration_seconds": state.total_duration_seconds,
-            "lesson": state.reflection.concrete_lesson if state.reflection else None,
-            "extracted_skill": state.extracted_skill.name if state.extracted_skill else None,
+            "session_id": res["session_id"],
+            "goal": res["goal"],
+            "status": res["status"],
+            "final_answer": res["final_answer"],
+            "total_iterations": res["total_iterations"],
+            "duration_seconds": res["duration_seconds"],
+            "lesson": res.get("concrete_lesson"),
+            "extracted_skill": res.get("extracted_skill"),
         },
     )
 

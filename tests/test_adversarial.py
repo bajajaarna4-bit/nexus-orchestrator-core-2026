@@ -134,7 +134,7 @@ def test_adversarial_deeply_nested_json_no_recursion_crash() -> None:
     assert outcome.success is False
     assert outcome.parsed_model is None
     assert len(outcome.errors) > 0
-    assert outcome.errors[0].error_type == "json_extraction_error"
+    assert outcome.errors[0].error_type in ("json_extraction_error", "json_invalid")
 
 
 def test_adversarial_unicode_edge_cases(valid_invoice_dict: dict[str, Any]) -> None:

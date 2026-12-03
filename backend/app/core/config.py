@@ -21,7 +21,11 @@ class Settings(BaseSettings):
 
     # Database
     DATABASE_URL: str = Field(
-        default="sqlite+aiosqlite:///./nexus.db",
+        default=(
+            "sqlite+aiosqlite:////tmp/nexus.db"
+            if os.environ.get("VERCEL")
+            else "sqlite+aiosqlite:///./nexus.db"
+        ),
         description="Async database connection string (PostgreSQL or SQLite fallback)",
     )
     DB_ECHO: bool = False

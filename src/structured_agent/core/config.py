@@ -1,10 +1,18 @@
 """Configuration settings via pydantic-settings and environment variables."""
 
+import os
 from functools import lru_cache
 from typing import Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _default_db_url() -> str:
+    """Use /tmp on serverless platforms (e.g. Vercel) where /var/task is read-only."""
+    if os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
+        return "sqlite+aiosqlite:////tmp/validation_failures.db"
+    return "sqlite+aiosqlite:///validation_failures.db"
 
 
 class AgentSettings(BaseSettings):
@@ -36,7 +44,7 @@ class AgentSettings(BaseSettings):
     max_steps: int = Field(default=10, ge=1, description="Maximum agent tool steps per run")
 
     # Failure Audit Store & Redaction
-    db_url: str = "sqlite+aiosqlite:///validation_failures.db"
+    db_url: str = Field(default_factory=_default_db_url)
     sampling_rate: float = Field(default=1.0, ge=0.0, le=1.0)
     max_snippet_length: int = Field(default=500, gt=0)
     log_level: str = "INFO"

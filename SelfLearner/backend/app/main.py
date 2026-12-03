@@ -34,6 +34,29 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             "debug": settings.DEBUG,
         },
     )
+    if settings.APP_ENV != "testing":
+        try:
+            from app.api.routes.metrics import (
+                get_benchmark_suite,
+                get_curriculum_engine,
+                get_memory_manager,
+                get_reflection_module,
+                get_skill_library,
+            )
+            from app.api.routes.safety import get_approval_queue, get_audit_log
+            from app.core.bootstrap_data import bootstrap_prototype_data
+
+            await bootstrap_prototype_data(
+                memory=get_memory_manager(),
+                reflection=get_reflection_module(),
+                skills_lib=get_skill_library(),
+                curriculum=get_curriculum_engine(),
+                benchmarks=get_benchmark_suite(),
+                approvals=get_approval_queue(),
+                audit_log=get_audit_log(),
+            )
+        except Exception as exc:
+            logger.warning(f"Prototype bootstrap skipped/failed: {exc}")
     yield
     logger.info(f"Shutting down {settings.APP_NAME}")
 
